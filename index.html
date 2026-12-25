@@ -69,7 +69,7 @@ header{display:flex;align-items:center;gap:10px;padding-top:max(12px,env(safe-ar
 <script>
 const C = window.FS_CONFIG, MODEL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights';
 const $ = id => document.getElementById(id);
-let idToken = '', team = null, matcher = null, facing = 'environment', stream = null, busy = false, pending = null, pos = null, skipUntil = 0;
+let idToken = '', team = null, matcher = null, facing = 'environment', stream = null, busy = false, pending = null, pos = null, posAt = 0, saving = false, skipUntil = 0;
 const LS = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 const err = t => { $('errCard').style.display = t ? 'block' : 'none'; $('err').textContent = t || ''; };
 const msg = t => $('msg').textContent = t || '';
@@ -339,16 +339,35 @@ function showMatch(best, v) {
   $('mSub').textContent = 'รหัส ' + m.no + ' · ความเหมือน ' + Math.round((1 - best.distance) * 100) + '%' + (m.scanned ? ' · สแกนแล้ว ' + m.scanned.slice(0, 5) : '') + (m.trip ? '' : ' · ไม่มีใบออกแวนวันนี้') + (best.live ? ' · ✓ กะพริบตาแล้ว' : '');
   $('match').style.display = 'block'; hint('พบใบหน้า — กดยืนยัน');
 }
-$('no').onclick = () => { pending = null; $('match').style.display = 'none'; skipUntil = Date.now() + 1500; };
+// ---------- ตำแหน่ง GPS (ต้องมีก่อนบันทึก) ----------
+const GPS_MAX_AGE = 5 * 60000;   // ใช้ตำแหน่งเดิมได้ไม่เกิน 5 นาที
+const GPS_HELP = 'ยังไม่ได้บันทึก — ไม่ได้รับตำแหน่ง GPS กรุณาเปิด GPS และอนุญาตตำแหน่ง' + (IN_LINE ? 'ให้ LINE' : 'ให้แอปนี้') + ' แล้วสแกนใหม่';
+function setPos(p) { pos = p.coords; posAt = Date.now(); return pos; }
+async function needPos() {
+  if (pos && Date.now() - posAt < GPS_MAX_AGE) return pos;
+  if (!navigator.geolocation) return null;
+  for (const hi of [true, false]) {   // ดาวเทียมก่อน ถ้าไม่ได้ค่อยใช้เสา/ไวไฟ
+    try { return setPos(await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, no, { enableHighAccuracy: hi, timeout: 8000, maximumAge: 60000 }))); }
+    catch (e) { if (e && e.code === 1) break; }   // ไม่ได้อนุญาตตำแหน่ง
+  }
+  return null;
+}
+$('no').onclick = () => { if (saving) return; pending = null; $('match').style.display = 'none'; skipUntil = Date.now() + 1500; };
 $('yes').onclick = async () => {
-  if (!pending) return;
-  const p = Object.assign(pending, pos ? { lat: pos.latitude, lng: pos.longitude, acc: pos.accuracy } : {});
+  if (!pending || saving) return;
+  saving = true; msg('กำลังอ่านตำแหน่ง GPS…');
+  const at = await needPos(); saving = false; msg('');
+  if (!at) {   // ไม่มีตำแหน่ง = ไม่บันทึก และต้องสแกนใหม่ (กันสแกนที่อื่นแล้วค่อยเปิด GPS ที่หน้างาน)
+    pending = null; $('match').style.display = 'none'; skipUntil = Date.now() + 2500; err(GPS_HELP); say(SAY.fail, false); return;
+  }
+  err('');
+  const p = Object.assign(pending, { lat: at.latitude, lng: at.longitude, acc: at.accuracy });
   pending = null; $('match').style.display = 'none'; skipUntil = Date.now() + 2500;
   const m = team.members.find(x => x.no === p.no);
   try { const r = await api(Object.assign({ fs: 'scan' }, p)); m.scanned = r.time + ':00'; msg('✓ บันทึก ' + (m.nick || m.name) + ' เวลา ' + r.time + (r.dup ? ' (บันทึกไว้แล้ว)' : '')); say(r.dup ? SAY.dup : SAY.ok, true); }
   catch (e) {
     if (/ใบออกแวน/.test(e.message)) { err(e.message); say(SAY.noTrip, false); }
-    else if (/ยืนยันตัวตน|สิทธิ์|ไม่ถูกต้อง|ไม่พบรหัส|เฉพาะพนักงาน/.test(e.message)) { err(e.message); say(SAY.fail, false); }
+    else if (/GPS|ยืนยันตัวตน|สิทธิ์|ไม่ถูกต้อง|ไม่พบรหัส|เฉพาะพนักงาน/.test(e.message)) { err(e.message); say(SAY.fail, false); }
     else { const q = LS.get('fsQueue', []); q.push(p); LS.set('fsQueue', q); msg('ไม่มีสัญญาณ — เก็บไว้ส่งทีหลัง (เวลาที่สแกนจริงไม่เปลี่ยน)'); say(SAY.queued, true); }
   }
   renderList();
@@ -360,7 +379,10 @@ async function flush() {
   const left = [];
   for (const p of q) {
     try { const r = await api(Object.assign({ fs: 'scan' }, p)); const m = team && team.members.find(x => x.no === p.no); if (m) m.scanned = r.time + ':00'; }
-    catch (e) { if (!/ไม่ถูกต้อง|ไม่พบรหัส|เฉพาะพนักงาน/.test(e.message)) left.push(p); }
+    catch (e) {
+      if (/GPS/.test(e.message)) { const m = team && team.members.find(x => x.no === p.no); err('รายการที่เก็บไว้ในเครื่องของ ' + (m ? m.nick || m.name : p.no) + ' ไม่มีตำแหน่ง GPS จึงไม่ได้บันทึก กรุณาสแกนใหม่'); }
+      else if (!/ไม่ถูกต้อง|ไม่พบรหัส|เฉพาะพนักงาน/.test(e.message)) left.push(p);
+    }
   }
   LS.set('fsQueue', left); if (team) renderList();
 }
@@ -383,7 +405,7 @@ async function flush() {
       idToken = liff.getIDToken();
       const pc = pairCodeFromUrl(); if (pc) claimPair(pc);
     }
-    if (navigator.geolocation) navigator.geolocation.watchPosition(p => pos = p.coords, () => msg('ไม่ได้รับตำแหน่ง GPS — เปิด GPS และอนุญาตตำแหน่ง' + (IN_LINE ? 'ให้ LINE' : 'ให้แอปนี้')), { enableHighAccuracy: true, maximumAge: 60000 });
+    if (navigator.geolocation) navigator.geolocation.watchPosition(setPos, () => msg('ไม่ได้รับตำแหน่ง GPS — เปิด GPS และอนุญาตตำแหน่ง' + (IN_LINE ? 'ให้ LINE' : 'ให้แอปนี้')), { enableHighAccuracy: true, maximumAge: 60000 });
     hint('กำลังโหลดโมเดลจดจำใบหน้า…');
     await Promise.all([faceapi.nets.tinyFaceDetector.loadFromUri(MODEL), faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL), faceapi.nets.faceLandmark68Net.loadFromUri(MODEL), faceapi.nets.faceRecognitionNet.loadFromUri(MODEL)]);
     await loadTeam();
