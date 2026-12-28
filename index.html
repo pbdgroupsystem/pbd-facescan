@@ -229,15 +229,12 @@ async function loadTeam() {
   Object.keys(cache).forEach(no => have[no] = cache[no].key);
   hint('กำลังโหลดรายชื่อและใบหน้าต้นแบบ…');
   team = await api({ fs: 'team', pv: 2, have, branch: LS.get('fsBranch', '') });
-  if (team.pick) { showPick(team); return; }   // แอดมินสาขา: เลือกคนสแกนแทนอย่างเดียว ไม่เปิดกล้อง
   if (team.chooseBranch) {   // ผู้ดูแลระบบ: เลือกสาขาที่จะทดสอบ
     const b = await new Promise(ok => {
       $('list').innerHTML = '<div class="small">เลือกสาขา</div>' + team.chooseBranch.map(x => '<button style="margin:4px" data-b="' + esc(x) + '">' + esc(x) + '</button>').join('');
       $('list').querySelectorAll('button').forEach(btn => btn.onclick = () => ok(btn.dataset.b));
-      const pb = document.createElement('button'); pb.className = 'pri'; pb.style.cssText = 'display:block;width:100%;margin-top:12px'; pb.textContent = 'เลือกคนสแกนแทน (ทริปไม่มีหัวหน้า)'; pb.onclick = () => ok(null); $('list').appendChild(pb);
       hint('เลือกสาขาด้านล่าง');
     });
-    if (b === null) { team = await api({ fs: 'team', pv: 2, pick: 1 }); showPick(team); return; }
     LS.set('fsBranch', b);
     team = await api({ fs: 'team', pv: 2, have, branch: b });
   }
@@ -256,28 +253,13 @@ async function loadTeam() {
   renderList();
   if (!matcher) throw new Error('ยังไม่มีใบหน้าต้นแบบของสาขานี้ — แจ้งผู้ดูแลระบบให้รัน fsRefRefresh');
 }
-// ---------- เลือกคนสแกนแทน 1 คนต่อทริป (ทริปที่ไม่มีหัวหน้าทีม/ผู้จัดการ) ----------
-const dTh = d => +d.slice(8, 10) + '/' + +d.slice(5, 7);
-function showPick(j) {
-  team = j; $('camCard').style.display = 'none'; $('who').textContent = j.leader + ' · ' + j.branch + ' · ' + j.date;
-  $('listTitle').textContent = 'เลือกคนสแกนแทน';
-  $('listSub').textContent = j.trips.length ? 'ทริปที่ไม่มีหัวหน้าทีมหรือผู้จัดการไปด้วย · เลือกได้ 1 คนต่อทริป · เลือกหลัง 08:00 น. จะเริ่มใช้วันถัดไป' : 'ตอนนี้ไม่มีทริปที่ต้องเลือกคนสแกนแทน';
-  $('list').innerHTML = j.trips.map((t, i) => '<div style="border-top:1px solid var(--line);padding:12px 0"><b>' + esc(t.br + ' · ' + t.place) + '</b><div class="small">' + dTh(t.from) + '–' + dTh(t.to) + ' · ' + (t.pick ? 'คนสแกนแทน: <b>' + esc(t.pick.name) + '</b> เริ่ม ' + dTh(t.pick.start) : 'ยังไม่ได้เลือก') + '</div>' +
-    '<div>' + t.mem.map(m => '<button style="margin:6px 6px 0 0" data-t="' + i + '" data-n="' + esc(m.no) + '"' + (t.pick && t.pick.no === m.no ? ' class="pri"' : '') + (m.reg ? '' : ' disabled') + '>' + (t.pick && t.pick.no === m.no ? '✓ ' : '') + esc(m.name) + (m.reg ? '' : ' (ยังไม่ลงทะเบียน LINE)') + '</button>').join('') +
-    (t.pick ? '<button style="margin:6px 6px 0 0" data-t="' + i + '" data-n="">ยกเลิก</button><button style="margin:6px 0 0" data-link="1">คัดลอกลิงก์ส่งให้ ' + esc(t.pick.name) + '</button>' : '') + '</div></div>').join('');
-  $('list').querySelectorAll('button[data-t]').forEach(b => b.onclick = async () => {
-    const t = j.trips[+b.dataset.t]; if (t.pick && t.pick.no === b.dataset.n) return;
-    $('list').querySelectorAll('button').forEach(x => x.disabled = true); err('');
-    try { showPick(await api({ fs: 'team', pv: 2, pick: 1, pickTrip: t.id, pickNo: b.dataset.n })); } catch (e) { showPick(j); err(e.message); }
-  });
-  $('list').querySelectorAll('button[data-link]').forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(LIFF_URL()); b.textContent = 'คัดลอกแล้ว'; } catch (e) { b.textContent = LIFF_URL(); } });
-}
 function renderList() {
   const q = LS.get('fsQueue', []);
-  $('listTitle').textContent = team.self ? 'สแกนหน้าตัวเอง · ' + team.branch : 'รายชื่อสาขา ' + team.branch;
+  $('listTitle').textContent = team.self || team.brTech ? 'สแกนหน้าตัวเอง · ' + team.branch : 'รายชื่อสาขา ' + team.branch;
   const trip = team.members.filter(m => m.trip).length;
   $('listSub').textContent = (trip ? 'มีใบออกแวนวันนี้ ' + trip + ' คน (สแกนได้เฉพาะคนที่มีใบออกแวน) · ' : 'วันนี้ยังไม่มีใบออกแวนในระบบ — สแกนไม่ได้ · ') + 'สแกนแล้ว ' + team.members.filter(m => m.scanned).length + ' คน';
   if (team.self) $('listSub').textContent = 'ช่างสแกนหน้าตัวเองได้ ไม่ต้องมีใบออกแวน · สแกนเข้างานและเลิกงาน · แอดมินช่างเป็นผู้ตรวจ';
+  if (team.brTech) $('listSub').textContent = 'ช่างสาขาที่มีใบออกแวนสแกนหน้าตัวเองได้ · ' + team.place + ' · สแกนก่อน 08:00 น. และอีกครั้งตอนเลิกงาน · แอดมินสาขาเป็นผู้ตรวจ';
   if (team.standin) { $('listTitle').textContent = 'สแกนแทนหัวหน้า · ' + team.place; $('listSub').textContent = 'สแกนได้เฉพาะคนในทริปนี้ · สแกนทุกคนก่อน 08:00 น. และอีกครั้งตอนเลิกงาน · สแกนแล้ว ' + team.members.filter(m => m.scanned).length + '/' + team.members.length + ' คน'; }
   const noRef = m => !(LS.get('fsRef', {})[m.no] || { ds: [] }).ds.length;
   $('list').innerHTML = team.members.map(m => '<div class="row"><span>' + esc(m.nick ? m.nick + ' · ' + m.name.split(/\s/)[0] : m.name) + (m.trip ? '<span class="tag">ออกแวน</span>' : '') + (noRef(m) ? '<span class="tag">ไม่มีรูปต้นแบบ</span>' : '') + '</span>' +
@@ -429,7 +411,6 @@ async function flush() {
     hint('กำลังโหลดโมเดลจดจำใบหน้า…');
     await Promise.all([faceapi.nets.tinyFaceDetector.loadFromUri(MODEL), faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL), faceapi.nets.faceLandmark68Net.loadFromUri(MODEL), faceapi.nets.faceRecognitionNet.loadFromUri(MODEL)]);
     try { await loadTeam(); } catch (e) { flush(); throw e; }   // เข้าไม่ได้แล้ว (เช่น ทริปจบ) ก็ยังส่งรายการที่ค้างในเครื่อง
-    if (team.pick) return;
     await startCam();
     hint('ให้พนักงานหันหน้าเข้ากล้องทีละคน');
     if (!actx) msg(TAP_MSG);
